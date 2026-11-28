@@ -28,7 +28,7 @@ g = 9.81 # m / s²
 #### ---- User Configuration ---- ####
 PWR = 1
 BWR = 2
-option = PWR # 1 for PWR, 2 for BWR
+option = BWR # 1 for PWR, 2 for BWR
 if (len(args) > 1):
     if args[1] in ['1', 'PWR']:
         option = PWR
@@ -68,11 +68,21 @@ def satPropP(key, P, χ):
     return χ*gP + (1-χ)*fP
 
 def calc_Tf(χe, P, cp):
+
     hf = PropsSI('H', 'P', P, 'Q', 0, WATER)
     hg = PropsSI('H', 'P', P, 'Q', 1, WATER)
     Tsat = PropsSI('T', 'P', P, 'Q', 0, WATER)
+
+    cpf = PropsSI('CPMASS', 'P', P, 'Q', 0, WATER)
+    cpg = PropsSI('CPMASS', 'P', P, 'Q', 1, WATER)
     hfg = hg - hf
-    Tf = χe*hfg/cp + Tsat
+
+    if χe <=0:
+        Tf = χe*hfg/cp + Tsat
+    elif χe >= 1:
+        Tf = (χe-1)*hfg/cpg + Tsat
+    else:
+        Tf = Tsat
     return Tf
 
 '''
@@ -88,10 +98,10 @@ def calc_Nu_DB(Re, Pr):
 '''
 Assumes subcooled fluid
 '''
-def calc_h_DB(Re, L, P, T):
-    Pr = propPT('PRANDTL', P, T)
+def calc_h_DB(Re, L, P, T, sat=False):
+    Pr = propPT('PRANDTL', P, T) if not sat else PropsSI('PRANDTL', 'P', P, 'Q', 0, WATER)
     Nu = calc_Nu_DB(Re, Pr)
-    k = propPT('CONDUCTIVITY', P, T)
+    k = propPT('CONDUCTIVITY', P, T) if not sat else PropsSI('CONDUCTIVITY', 'P', P, 'Q', 0, WATER)
     # Nu = hL/k
     # -> h = Nu k / L
     return Nu*k / L
@@ -106,19 +116,32 @@ def calc_Tw_LW(Re, L, P, Tf, χ, qpp, Tw_guess):
     # print(f"S: {S}")
 
     Tsat = PropsSI('T', 'P', P, 'Q', 0, WATER)
-    hL = calc_h_DB(Re, L, P, Tf)
+    sat_fudge = 0.1 #When within 0.1 degrees C of sat, use sat lq prop
+    hL = calc_h_DB(Re, L, P, Tf, sat = abs(Tf-Tsat) < sat_fudge)
     pr = P / P_CRIT_WATER
 
     hPool = 55 * (pr**0.12) * (qpp**(2/3)) * ((-np.log10(pr))**(-0.55)) * (M_WATER**(-0.5))
 
-    zero_func = lambda Tw: np.sqrt((F*hL*(Tw-Tf))**2 + (S*hPool*(Tw-Tsat))**2) - qpp
-    Tw = newton(zero_func, Tw_guess, maxiter=150)
     dbprint(f"pr: {pr}, ")
     dbprint(f"Tf: {Tf} P: {P} q'': {qpp} W/m²")
     dbprint(f"hL: {hL} hPool: {hPool}")
     dbprint(f"F: {F} S: {S}")
+
+    fudge = 0.1 #K
+    # if (Tw_guess > (Tsat - fudge)):
+    if χ > 0: 
+        Tw = _calc_Tw_LW_2PF(F, hL, S, hPool, Tsat, qpp)
+    else:
+        zero_func = lambda Tw: np.sqrt((F*hL*(Tw-Tf))**2 + (S*hPool*(Tw-Tsat))**2) - qpp
+        Tw = newton(zero_func, Tw_guess, maxiter=150)
+
+
     dbprint(f" -> Tw: {Tw} K")
     return Tw
+
+def _calc_Tw_LW_2PF(F, hL, S, hPool, Tsat, qpp):
+    hEff = ((F*hL)**2 + (S*hPool)**2)**0.5
+    return Tsat + qpp / hEff
 
 
 
@@ -128,19 +151,23 @@ class Config:
     
     def __init__(self, rtype):
         self.rtype = rtype
+
+        ## Material parameters (conductivity) seem to be the same
+        self.kgap = 0.25 # W/mK
+        self.kfuel = 3.6 # W/mK
+        self.kclad = 21.5 # W/mK
+
         if rtype == PWR:
             # PWR params
-            self.P0 = 15 * 1e6
+
             ## Givens for PWR
             self.H = 4.1 #m
             self.Drod = 0.94 / 100 # m, originally cm
             self.Pitch = 1.25 / 100 # m, originally cm
             self.Dfuel = 0.81 / 100 # ''
             self.tgap = 0.005 / 100 # ''
-            self.kgap = 0.25 # W/mK
-            self.kfuel = 3.6 # W/mK
-            self.kclad = 21.5 # W/mK
 
+            ## Inlet conditions
             self.G = 3800 # kg / m²s
             self.qp0 = 380 * 100 # W / m, originally W/cm
             self.P0 = 15 * 1e6 # Pa, originally MPa
@@ -153,7 +180,20 @@ class Config:
             pass
         elif rtype == BWR:
             # BWR params
-            pass
+
+            ## Geometry
+            self.H = 4.0 # m
+            self.Drod = 1.228 / 100 # m, originally cm
+            self.Pitch = 1.621 / 100 # ''
+            self.Dfuel = 1.041 / 100 # ''
+            self.tgap = 0.011 / 100 # ''
+            
+
+            ## Inlet conditions
+            self.P0 = 7.5 * 1e6
+            self.G = 2350 # kg / m²s
+            self.qp0 = 550 * 100 # W / m, orginally /cm
+            self.Tf0 = K(272)
         else:
             raise ValueError(f"Type {rtype} does not correspond to either PWR ({PWR}) or BWR ({BWR})")
         self.recalc_secondaries()
@@ -300,12 +340,11 @@ def solve_distributions(c, n):
 
 
     return z, Tf, Tw, Tgap, Tfuel, Tcl, Tsat, χe, P
-    pass
 
 
 ## Variation
 
-if option == 1:
+if option == PWR:
     base_config = Config(PWR)
     n = 500
     dz = base_config.H / n
@@ -345,16 +384,16 @@ if option == 1:
         conf.recalc_secondaries()
         return conf
 
-    P0_sweep = [P_MPa*1e6 for P_MPa in [14, 14.5, 15, 15.5, 16, 16.5, 17, 17.5, 18]]
-    dT_sweep = [-50, -35, -25, -15, -5, 0, 5, 15, 25, 35, 50]
-    dT_sweep = [-50, -35, -25, -15, -5, 0, 5]
-    Tf0_sweep = [base_config.Tf0 + dT for dT in dT_sweep]
-    clad_sweep = [base_config.Drod * mod for mod in [0.95, 0.96, 0.97, 0.98, 0.99, 1, 1.01, 1.02, 1.03, 1.04, 1.05]]
+    # P0_sweep = [P_MPa*1e6 for P_MPa in [14, 14.5, 15, 15.5, 16, 16.5, 17, 17.5, 18]]
+    # dT_sweep = [-50, -35, -25, -15, -5, 0, 5, 15, 25, 35, 50]
+    # dT_sweep = [-50, -35, -25, -15, -5, 0, 5]
+    # Tf0_sweep = [base_config.Tf0 + dT for dT in dT_sweep]
+    # clad_sweep = [base_config.Drod * mod for mod in [0.95, 0.96, 0.97, 0.98, 0.99, 1, 1.01, 1.02, 1.03, 1.04, 1.05]]
 
-    G_sweep = [base_config.G * mod for mod in [0.9, 0.91, 0.93, 0.95, 1, 1.1, 1.2, 1.3, 1.5, 2]]
+    # G_sweep = [base_config.G * mod for mod in [0.9, 0.91, 0.93, 0.95, 1, 1.1, 1.2, 1.3, 1.5, 2]]
 
-    H_sweep = [base_config.H*mod for mod in [0.4, 0.6, 0.7, 0.8, 0.9, 0.95, 1, 1.05, 1.0]]
-    Pitch_sweep = [base_config.Pitch*mod for mod in [0.98, 1, 1.05, 1.1, 1.2, 1.3, 1.4, 1.5]]#, 1.6, 1.7, 1.8, 2.0, 2.2, 2.4, 3.0]]
+    # H_sweep = [base_config.H*mod for mod in [0.4, 0.6, 0.7, 0.8, 0.9, 0.95, 1, 1.05, 1.0]]
+    # Pitch_sweep = [base_config.Pitch*mod for mod in [0.98, 1, 1.05, 1.1, 1.2, 1.3, 1.4, 1.5]]#, 1.6, 1.7, 1.8, 2.0, 2.2, 2.4, 3.0]]
     
     # P0_results = [solve_distributions(conf_custom('P0', P0), n) for P0 in P0_sweep]
     # plot_χe_Tcl([P0/1e6 for P0 in P0_sweep], 'Inlet P (MPa)', P0_results)
@@ -365,14 +404,14 @@ if option == 1:
     # Drod_results = [solve_distributions(conf_custom('Drod', Drod), n) for Drod in clad_sweep]
     # plot_χe_Tcl([(Drod - base_config.Dgap) * 100 / 2 for Drod in clad_sweep], 'Clad thickness (cm)', Drod_results)
 
-    G_results = [solve_distributions(conf_custom('G', G), n) for G in G_sweep]
-    plot_χe_Tcl(G_sweep, 'G (kg/m²s)', G_results)
+    # G_results = [solve_distributions(conf_custom('G', G), n) for G in G_sweep]
+    # plot_χe_Tcl(G_sweep, 'G (kg/m²s)', G_results)
 
-    H_results = [solve_distributions(conf_custom('H', H), n) for H in H_sweep]
-    plot_χe_Tcl(H_sweep, 'H (m)', H_results)
+    # H_results = [solve_distributions(conf_custom('H', H), n) for H in H_sweep]
+    # plot_χe_Tcl(H_sweep, 'H (m)', H_results)
 
-    Pitch_results = [solve_distributions(conf_custom('Pitch', Pitch), n) for Pitch in Pitch_sweep]
-    plot_χe_Tcl([Pitch*100 for Pitch in Pitch_sweep], 'Pitch (cm)', Pitch_results)
+    # Pitch_results = [solve_distributions(conf_custom('Pitch', Pitch), n) for Pitch in Pitch_sweep]
+    # plot_χe_Tcl([Pitch*100 for Pitch in Pitch_sweep], 'Pitch (cm)', Pitch_results)
 
 
 
@@ -420,9 +459,45 @@ if option == 1:
     # plt.show()
     
     pass
-elif option == 2:
+elif option == BWR:
+    base_config = Config(BWR)
+
+    n = 500
+    dz = base_config.H / n
+
+    ## Main solve
+    #0, 1,  2,    3,     4,   5,    6,  7, 8
+    z, Tf, Tw, Tgap, Tfuel, Tcl, Tsat, χe, P = solve_distributions(base_config, n)
+    IDX_TCL = 5
+    IDX_χE = 7
 
 
+    plt.plot(Tf-K(0), z*100, label="Fluid T from χe")
+    # plt.plot(Tfd-K(0), z*100, linestyle='--', label="Fuid T (alternate calculation)")
+    plt.plot(Tw-K(0), z*100, label="Outer wall T")
+    plt.plot(Tgap-K(0), z*100, label="Inside clad T")
+    plt.plot(Tfuel-K(0), z*100, label="Outside fuel T")
+    plt.plot(Tcl-K(0), z*100, label="Fuel Centerline T")
+
+    plt.plot(Tsat-K(0), z*100, linestyle='--', label="T$_{sat}$")
+    plt.xlabel("T (⁰C)")
+    plt.ylabel("z (cm)")
+    plt.legend()
+    plt.show()
+
+    print(f"χe: {χe}")
+    plt.plot(χe, z*100, label="Equilibrium quality χe")
+    plt.xlabel("χe")
+    plt.ylabel("z (cm)")
+    plt.legend()
+    plt.show()
+
+
+    plt.plot(P, z*100, label="Pressure")
+    plt.xlabel("P (Pa)")
+    plt.ylabel("z (cm)")
+    plt.legend()
+    plt.show()
     pass
 else:
     raise ValueError(f"'{option}' is not a valid case option (1 for PWR, 2 for BWR)")
