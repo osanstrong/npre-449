@@ -5,14 +5,25 @@ args = sys.argv
 # Solving
 import numpy as np
 from CoolProp.CoolProp import PropsSI
-from scipy.optimize import newton
+from scipy.optimize import newton, root
 
 # Post-processing/plotting
 from matplotlib import pyplot as plt
 
+#### ---- User Configuration ---- ####
+PWR = 1
+BWR = 2
+option = PWR # 1 for PWR, 2 for BWR
+if (len(args) > 1):
+    if args[1] in ['1', 'PWR']:
+        option = PWR
+    elif args[2] in ['2', 'BWR']:
+        option = BWR
+#### -END User Configuration ---- ####
+
 
 ## Debugging
-PRINT_DEBUG = False
+PRINT_DEBUG = True
 def dbprint(str):
     if PRINT_DEBUG:
         print(str)
@@ -24,17 +35,6 @@ P_CRIT_WATER = 22.064 * 1e6 # MPa -> Pa
 M_WATER = 18.05 # g / mol
 K = lambda deg_C: deg_C + 273.15
 g = 9.81 # m / s²
-
-#### ---- User Configuration ---- ####
-PWR = 1
-BWR = 2
-option = BWR # 1 for PWR, 2 for BWR
-if (len(args) > 1):
-    if args[1] in ['1', 'PWR']:
-        option = PWR
-    elif args[2] in ['2', 'BWR']:
-        option = BWR
-#### -END User Configuration ---- ####
 
 
 ## Shared setup
@@ -66,6 +66,13 @@ def fgSatPropP(key, P):
 def satPropP(key, P, χ):
     fP, gP = fgSatPropP(key, P)
     return χ*gP + (1-χ)*fP
+
+'''
+Separate because there doesn't seem to be a dedicated key for specific volume
+'''
+def satrρP(P, χ):
+    fρ, gρ = fgSatPropP('D', P)
+    return ((1-χ)/fρ + χ/gρ)
 
 def calc_Tf(χe, P, cp):
 
@@ -129,11 +136,16 @@ def calc_Tw_LW(Re, L, P, Tf, χ, qpp, Tw_guess):
 
     fudge = 0.1 #K
     # if (Tw_guess > (Tsat - fudge)):
+    χ_fudge = 0.01 # Unitless, just want to see if this works
     if χ > 0: 
         Tw = _calc_Tw_LW_2PF(F, hL, S, hPool, Tsat, qpp)
     else:
         zero_func = lambda Tw: np.sqrt((F*hL*(Tw-Tf))**2 + (S*hPool*(Tw-Tsat))**2) - qpp
-        Tw = newton(zero_func, Tw_guess, maxiter=150)
+        Tw, res = newton(zero_func, Tw_guess, maxiter=150, full_output=True, disp=False)
+        if not res.converged:
+            Tw = _calc_Tw_LW_2PF(F, hL, S, hPool, Tsat, qpp)
+            dbprint(f'Failed to converge at Tf: {Tf} to Tsat: {Tsat}')
+        # Tw = root(zero_func, Tw_guess)
 
 
     dbprint(f" -> Tw: {Tw} K")
@@ -143,6 +155,19 @@ def _calc_Tw_LW_2PF(F, hL, S, hPool, Tsat, qpp):
     hEff = ((F*hL)**2 + (S*hPool)**2)**0.5
     return Tsat + qpp / hEff
 
+'''
+Eq. 10.6, critical heat flux
+'''
+def calc_qppmax(P):
+    ρf, ρg = fgSatPropP('D', P)
+    hf, hg = fgSatPropP('H', P)
+    hfg = hg - hf
+    g = 9.81 # m / s²
+    σ = satPropP('SURFACE_TENSION', P, 0) # N / m
+
+    C_ZUBER = PI / 24
+
+    return C_ZUBER*hfg*ρf* ((σ*g*(ρf-ρg)/(ρg**2))**0.25)
 
 
 class Config:
@@ -246,14 +271,29 @@ def solve_distributions(c, n):
     Tsat0 = PropsSI('T', 'P', c.P0, 'Q', 0.5, WATER)
     χe[0] = c.cp*(c.Tf0-Tsat0)/hfg0
 
+    rρ = np.zeros(n)
+    rρ[0] = c.ρ
+
+
     dbprint(f"Tf at inlet: {c.Tf0} K")
     dbprint(f"Tsat at inlet: {Tsat0} K")
     dbprint(f"cp at inlet: {c.cp} J/kgK")
     dbprint(f'h_fg at inlet: {hfg0} J/kg')
     dbprint(f"χe0: {χe[0]}")
 
+
     for i in range(n-1):
-        dPdz = calc_dP(c.G, 0, f, c.Af, c.Pwet, c.ρ, g)
+        # TODO: Add the drρ/dz to this input for BWR / when fluid enters two-phase flow / χ > 0
+        # TODO: Put ρ as a function of χ for when χ>0
+
+        drρdz = 0
+        rρ[i] = 1/c.ρ
+        if (χe[i-1] > 0):
+            # rρ[i] = satPropP("VOLUME", P[i], χe[i-1])
+            rρ[i] = satrρP(P[i], χe[i-1])
+            drρdz = (rρ[i] - rρ[i-1]) / (z[i]-z[i-1])
+
+        dPdz = calc_dP(c.G, drρdz, f, c.Af, c.Pwet, 1/rρ[i], g)
         dP = dPdz * dz
         P[i+1] = P[i] + dP
 
@@ -346,14 +386,45 @@ def solve_distributions(c, n):
 
 if option == PWR:
     base_config = Config(PWR)
+
+
     n = 500
     dz = base_config.H / n
 
     ## Main solve
     #0, 1,  2,    3,     4,   5,    6,  7, 8
     z, Tf, Tw, Tgap, Tfuel, Tcl, Tsat, χe, P = solve_distributions(base_config, n)
+
+    qpp_max = calc_qppmax(base_config.P0)
+    qpp = q_lin(base_config.qp0, base_config.H, z) / base_config.Pheat
+
+    BWR_qpp_max = calc_qppmax(7.5*1e6)
+
     IDX_TCL = 5
     IDX_χE = 7
+    IDX_Z = 0
+    IDX_Tf = 1
+    IDX_Tw = 2
+
+
+
+    ## A1: Mesh convergence
+    n_sweep = [5, 16, 50, 160, 500]
+    # n_sweep = [16, 50, 160, 500]
+    n_results = [solve_distributions(base_config, ni) for ni in n_sweep]
+
+    # for i, ni in enumerate(n_sweep):
+    #     res = n_results[i]
+    #     zi = res[IDX_Z]
+    #     Tfi = res[IDX_Tf]
+    #     Twi = res[IDX_Tw]
+
+    #     plt.plot(Tfi-K(0), zi, label=f'n = {ni}')
+    # plt.xlabel("Tf (⁰C)")
+    # plt.ylabel("z (m)")
+    # plt.legend()
+    # plt.show()
+    
 
     ## Parameter sweeps
     def plot_χe_Tcl(params, param_label, results):
@@ -383,6 +454,7 @@ if option == PWR:
         conf.__setattr__(name, val)
         conf.recalc_secondaries()
         return conf
+
 
     # P0_sweep = [P_MPa*1e6 for P_MPa in [14, 14.5, 15, 15.5, 16, 16.5, 17, 17.5, 18]]
     # dT_sweep = [-50, -35, -25, -15, -5, 0, 5, 15, 25, 35, 50]
@@ -416,40 +488,39 @@ if option == PWR:
 
 
 
-    # Tfd = np.zeros(n)
-    # Tfd[0] = base_config.Tf0
-    # ## T pass
-    # for i in range(n-1):
-    #     qp = q_lin(base_config.qp0, base_config.H, z[i])
-    #     dT = qp*dz / (base_config.G*base_config.Af*base_config.cp)
-    #     Tfd[i+1] = Tfd[i] + dT
 
 
-    plt.plot(Tf-K(0), z*100, label="Fluid T from χe")
-    # plt.plot(Tfd-K(0), z*100, linestyle='--', label="Fuid T (alternate calculation)")
-    plt.plot(Tw-K(0), z*100, label="Outer wall T")
-    plt.plot(Tgap-K(0), z*100, label="Inside clad T")
-    plt.plot(Tfuel-K(0), z*100, label="Outside fuel T")
-    plt.plot(Tcl-K(0), z*100, label="Fuel Centerline T")
+    # plt.plot(Tf-K(0), z*100, label="Fluid T from χe")
+    # plt.plot(Tw-K(0), z*100, label="Outer wall T")
+    # plt.plot(Tgap-K(0), z*100, label="Inside clad T")
+    # plt.plot(Tfuel-K(0), z*100, label="Outside fuel T")
+    # plt.plot(Tcl-K(0), z*100, label="Fuel Centerline T")
 
-    plt.plot(Tsat-K(0), z*100, linestyle='--', label="T$_{sat}$")
-    plt.xlabel("T (⁰C)")
+    # plt.plot(Tsat-K(0), z*100, linestyle='--', label="T$_{sat}$")
+    # plt.xlabel("T (⁰C)")
+    # plt.ylabel("z (cm)")
+    # plt.legend()
+    # plt.show()
+
+    # print(f"χe: {χe}")
+    # plt.plot(χe, z*100, label="Equilibrium quality χe")
+    # plt.xlabel("χe")
+    # plt.ylabel("z (cm)")
+    # plt.legend()
+    # plt.show()
+
+
+    # plt.plot(P, z*100, label="Pressure")
+    # plt.xlabel("P (Pa)")
+    # plt.ylabel("z (cm)")
+    # plt.legend()
+    # plt.show()
+
+    dbprint(f"critical heat flux: {qpp_max} W/m²")
+    dbprint(f"vs {BWR_qpp_max} W/m² if P is halved")
+    plt.plot(qpp, z*100 )
+    plt.xlabel("DNBR (-)")
     plt.ylabel("z (cm)")
-    plt.legend()
-    plt.show()
-
-    print(f"χe: {χe}")
-    plt.plot(χe, z*100, label="Equilibrium quality χe")
-    plt.xlabel("χe")
-    plt.ylabel("z (cm)")
-    plt.legend()
-    plt.show()
-
-
-    plt.plot(P, z*100, label="Pressure")
-    plt.xlabel("P (Pa)")
-    plt.ylabel("z (cm)")
-    plt.legend()
     plt.show()
 
     # plt.plot(hf, z*100, label="h (W/m²K)")
