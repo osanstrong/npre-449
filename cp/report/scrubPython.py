@@ -8,6 +8,6 @@ fpath = args[1]
 outpath = args[2]
 
 with open(fpath, 'r') as scriptfile:
-    text = scriptfile.read().replace('²', '2').replace('ρ', 'rho').replace('χ', 'chi').replace('⁰', 'deg').replace('μ', 'mu').replace('π', 'pi')
+    text = scriptfile.read().replace('²', '2').replace('ρ', 'rho').replace('χ', 'chi').replace('⁰', 'deg').replace('μ', 'mu').replace('π', 'pi').replace('σ', 'sigma')
     with open(outpath, 'w') as outfile:
         outfile.write(text)

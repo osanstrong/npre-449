@@ -55,8 +55,10 @@
 % \usepackage{fancyvrb} % Fancy verbose, for importing code from file
 \usepackage{listings} % Code visualization, and import from file
 \newacronym{pwr}{PWR}{Pressurized Water Reactor}
+\newacronym{bwr}{BWR}{Boiling Water Reactor}
 \newacronym{ht}{HT}{heat transfer}
 \newacronym{ghde}{ghde}{General Heat Diffusion Equation}
+\newacronym{hem}{HEM}{Homogenous Equilibrium Model}
 \newcommand{\Python}{\texttt{Python}\xspace}
 
 \begin{document}
@@ -70,6 +72,17 @@
 \end{abstract}
 
 \section{Introduction and Background}
+One of if not the most important design aspects of a nuclear reactor is \gls{ht}, both for how the energy of nuclear reactions can be converted to useful work, and for safe operation.
+Water, which is plentiful and boils at a reasonable temperature, is the workhorse of thermal power conversion, rapidly absorbing or depositing vast amounts of heat in conversion between liquid and gas, enabling work cycles like the Rankine Cycle to extract decent fractions of mechanical (and thus electrical) work from heat production.
+Different typical nuclear power designs harness this principle in different ways, such as a \gls{bwr}, in which subcooled water is introduced to the hot nuclear reaction, boiling inside the reactor into superheated steam which propels a turbine before condensing back into subcooled water.
+In contrast, a \gls{pwr} maintains a separate loop of water that runs through the reactor, which is held at such high pressure that it is not expected to (significantly) boil.\\
+
+There are a wide range of advantages and disadvantages between the two, but in either case the \gls{ht} in the reactor core must be carefully studied and designed, to ensure that the heat produced steadily in the reactor fuel is taken efficiently by the fuel without that fuel and the structure reaching too high of a temperature.
+This analysis is made complicated by the complicated boiling phenomena which confer water's very advantages which confer that advantage in the first place, and require substantial approximations, especially for the \gls{bwr}, in which the complicated boiling phenomena are intentionally collocated with the reactor core and fuel itself.
+Thus, a typical analysis project is to predict heat flux and transfer at steady state power levels, and require that significant markers of danger like fuel temperature remain low enough below failure, using several safety factors to account for different transient, spatial, and accident-related variations.\\
+
+In this work, we apply the \gls{hem} to analyze the steady state thermal properties of a symmetric fuel channel in a light water reactor.
+We analyze two different dimensions and heating parameters corresponding to a \gls{pwr} and \gls{pwr}, respectively.
 \subsection{Problem setup}
 Suppose we wish to solve for the distributions of temperature and pressure in a fuel assembly, which we model as a repeating square lattice.
 The section we will analyze consists of a square prism with side pitch $L$ and height $H$\cite{npre_npre_2026}.
@@ -95,7 +108,7 @@ These are modelled as static, with known conductivities $k_f$, $k_g$, and $k_c$ 
     \label{eq:fuel_gen}
     q'''_f(z) = q'(z) / (\frac{\pi}{4}D_f^2)
 \end{equation}
-\subsection{PWR Methodology}
+\subsection{PWR vs BWR Methodology}
 In a \gls{pwr}, water is pressurized such that we never expect the bulk fluid to boil.
 However, the possibility still remains that some fluid, locally to the surface of the fuel rods, may reach high enough temperatures to enter nucleate boiling.
 Thus, the \gls{pwr} analysis should still consider the possibility of the single-phase \emph{flow} nonetheless entering two-phase \emph{heat transfer}.
@@ -271,6 +284,36 @@ Using the known outer temperature of the fuel, at $R_o=D_f/2$, we can solve for 
     T_{cl} &= C_3 = T(R_o) + \frac{q'''R_o^2}{4k}
 \end{align}
 using the known $q'''$ from Eq.~\ref{eq:fuel_gen}.
+
+\subsection{BWR: Two Phase Flow}
+The core complicating addition of modeling \gls{bwr} cores is the (at least \emph{expected}) presence of two-phase \emph{flow}.
+Even assuming that pressure and temperature themselves do not change so rapidly as to affect properties, the ratio of liquid to gas \emph{phases} at that temperature and pressure will cause substantial overall property changes.
+Thus we apply the \acrfull{hem}, in which we assume the fluid is a roughly homogenous mixture of liquid and vapor, with a mass fraction `quality' $\chi$ in vapor phase, such that the two are homogenously distributed and move in sync at the same velocity.
+This allows us to average properties like enthalpy:
+\begin{equation}
+    \label{eq:hem-h}
+    h_{m} = (1-\chi)h_f + \chi h_g = h_f + \chi h_{fg}
+\end{equation}
+where $h_f$ is the liquid's saturation enthalpy, $h_g$ that of the gas or vapor phase, and $h_m$ the resulting mixture's enthalpy.
+Care must be taken with density, as since quality $\chi$ relates mass-specific properties, such a relationship as Eq.~\ref{eq:hem-h} would instead apply to specific volume $v=\frac{1}{\rho}$:
+\begin{equation}
+    \label{eq:hem-v}
+    \begin{aligned}
+        v_m &= (1-\chi)v_f + \chi v_g\\
+        \frac{1}{\rho_m} &= (1-\chi)\frac{1}{\rho_f} + \chi \frac{1}{\rho_g}
+    \end{aligned}
+\end{equation}
+which we can use with a forward difference scheme to gauge the density change term in Eq.~\ref{eq:dpdz}, and replace other mass-specific properties with similar \gls{hem} mixture formulae.
+For volume-specific analysis, a corollary to quality $\chi$, the void fraction $\alpha$, describes the proportion of \emph{volume} occupied by vapor:
+\begin{equation}
+    \label{eq:hem-alpha-rho}
+    \rho_m = (1-\alpha)\rho_f + \alpha\rho_g
+\end{equation}
+where
+\begin{equation}
+    \label{hem:alpha}
+    \alpha = \frac{1}{1 + \left(\frac{1-\chi}{\chi}\right)\left(\frac{\rho_g}{\rho_f}\right)}
+\end{equation}
 \section{Experimental Procedure}\label{sec:methods}
 \subsection{Numerical Approximation}
 Using the differential equations we find, we employ a forward Euler scheme with some number $n$ vertical nodes in z (we selected $n=500$), leaving each node with a uniform height $dz=\frac{H}{n}$.
