@@ -1,25 +1,9 @@
-# Input (optional)
-import sys
-args = sys.argv
+
 
 # Solving
 import numpy as np
 from CoolProp.CoolProp import PropsSI
 from scipy.optimize import newton, root
-
-# Post-processing/plotting
-from matplotlib import pyplot as plt
-
-#### ---- User Configuration ---- ####
-PWR = 1
-BWR = 2
-option = PWR # 1 for PWR, 2 for BWR
-if (len(args) > 1):
-    if args[1] in ['1', 'PWR']:
-        option = PWR
-    elif args[2] in ['2', 'BWR']:
-        option = BWR
-#### -END User Configuration ---- ####
 
 
 ## Debugging
@@ -27,6 +11,11 @@ PRINT_DEBUG = True
 def dbprint(str):
     if PRINT_DEBUG:
         print(str)
+
+## Reactor types
+PWR = 1
+BWR = 2
+
 
 ## Fundamental Constants
 PI = 3.14159265358979323
@@ -169,6 +158,72 @@ def calc_qppmax(P):
 
     return C_ZUBER*hfg*ρf* ((σ*g*(ρf-ρg)/(ρg**2))**0.25)
 
+'''
+Taken from TK 12-62
+P in Pa, converting to formula in MPa
+Dh = heated dameter (so I assume pheat / PI)
+G = Mass flux (kg/m²s)
+h in J/kg as per coolprop, to then be converted to kJ/kg
+ - hin: inlet enthalpy
+ - hf: saturated lquid enthalpy
+
+formula written in kW/m², so converted back to W/m²
+'''
+def calc_CHF_unform(P_Pa, G, hf, hin, Dh, χe):
+    P_Mpa = P_Pa / 1e6
+    hf_kJkg = hf / 1000
+    hin_kJkg = hin / 1000
+
+    dbprint(f"Types: {[type(o) for o in [P_Mpa, hf, hin, G, Dh, χe]]}")
+
+    qpp_cr_kJm2 = (
+        (2.022 - 0.06238*P_Mpa) + 
+        (0.1722 - 0.01427*P_Mpa)*np.exp(
+            (18.177 - 0.5987*P_Mpa)*χe
+        )) * (
+            (0.1484 - 1.596*χe + 0.1729*χe*abs(χe))*2.326*G + 3271
+        ) * (
+            1.157 - 0.869*χe
+        ) * (
+            0.2664 + 0.8357*np.exp(-124.1 * Dh)
+        ) * (
+            0.8258 + 0.0003413*(hf_kJkg-hin_kJkg)
+        )
+    qpp_cr_Jm2 = qpp_cr_kJm2 * 1000
+    return qpp_cr_Jm2
+
+'''
+G in kg / m²s
+χe at l / at distance to DNB as predicted by uniform q''cr model
+
+returns C in 1/m
+Eq. 12-63
+'''
+def calc_C(G, χe_l):
+    return (4.23e6 * ((1 - χe_l)**7.9)) / ((G)**1.72)
+
+'''
+z_idx: idx of l term in 12-60
+'''
+def calc_F(C, qpp, z_idx, z):
+    denom = qpp[z_idx] * (1-np.exp(-C * z[z_idx]))
+    numer = C * np.trapezoid(qpp[:z_idx+1]*np.exp(-C*(z[z_idx] - z[:z_idx+1])), x=z[:z_idx+1])
+    # dbprint(f"denom: {denom} vs numer: {numer}")
+    F = numer / denom
+    return F
+
+'''
+Uses W3 correlation, however, ensure units:
+P: Pa
+h: W/m²
+'''
+def calc_CHF_W3(P, G, hf, hin, Dh, χe, qpp, z, z_idx):
+    u_chf = calc_CHF_unform(P, G, hf, hin, Dh, χe)
+    C = calc_C(G, χe)
+    F = calc_F(C, qpp, z_idx, z)
+    # dbprint(f"Factors: {u_chf}, {F}, {C}")
+    chf = u_chf / F
+    return chf
 
 class Config:
     def prop00(self, name):
@@ -245,6 +300,11 @@ class Config:
         self.Re = calc_Re(self.Lchar, self.G, self.μ)
         dbprint(f"Reynolds number: {self.Re} >> 10,000 -> Turbulent flow")
         dbprint(f"Which leads to friction factor f = {calc_f_1ph(self.Re)}")
+        
+        
+        self.Rc = self.Drod / 2
+        self.Rf = self.Dfuel / 2
+        self.Rg = self.Rf + self.tgap
         pass
         
 
@@ -350,9 +410,9 @@ def solve_distributions(c, n):
             ht_status = ONE_PHASE
         ## within clad
         # Tin = Tout + q'/2kπ * ln(Rout/Rin) for annulars
-        Rc = c.Drod / 2
-        Rf = c.Dfuel / 2
-        Rg = Rf + c.tgap
+        Rc = c.Rc
+        Rf = c.Rf
+        Rg = c.Rg
 
         Tgap[i] = Tw[i] + (qp / (2*c.kclad*PI)) * np.log(Rc / Rg)
         ## Edge of fuel
@@ -378,197 +438,85 @@ def solve_distributions(c, n):
     Tfout = c.Tf0 + qtot_an/(m*c.cp)
     dbprint(f"Which translates to (analytic) final Tf of {Tfout-K(0)}⁰C")
 
+    if c.rtype == PWR:
+        DNBR = calc_PWR_DNBR(P, c, χe, z, n)
+    elif c.rtype == BWR:
+        χ = np.maximum(χe, np.zeros(n))
+        DNBR = calc_BWR_DNBR(c, P, χ, z)
 
-    return z, Tf, Tw, Tgap, Tfuel, Tcl, Tsat, χe, P
+    return z, Tf, Tw, Tgap, Tfuel, Tcl, Tsat, χe, P, DNBR
 
-
-## Variation
-
-if option == PWR:
-    base_config = Config(PWR)
-
-
-    n = 500
-    dz = base_config.H / n
-
-    ## Main solve
-    #0, 1,  2,    3,     4,   5,    6,  7, 8
-    z, Tf, Tw, Tgap, Tfuel, Tcl, Tsat, χe, P = solve_distributions(base_config, n)
-
-    qpp_max = calc_qppmax(base_config.P0)
-    qpp = q_lin(base_config.qp0, base_config.H, z) / base_config.Pheat
-
-    BWR_qpp_max = calc_qppmax(7.5*1e6)
-
-    IDX_TCL = 5
-    IDX_χE = 7
-    IDX_Z = 0
-    IDX_Tf = 1
-    IDX_Tw = 2
-
-
-
-    ## A1: Mesh convergence
-    n_sweep = [5, 16, 50, 160, 500]
-    # n_sweep = [16, 50, 160, 500]
-    n_results = [solve_distributions(base_config, ni) for ni in n_sweep]
-
-    # for i, ni in enumerate(n_sweep):
-    #     res = n_results[i]
-    #     zi = res[IDX_Z]
-    #     Tfi = res[IDX_Tf]
-    #     Twi = res[IDX_Tw]
-
-    #     plt.plot(Tfi-K(0), zi, label=f'n = {ni}')
-    # plt.xlabel("Tf (⁰C)")
-    # plt.ylabel("z (m)")
-    # plt.legend()
-    # plt.show()
+def calc_radial_Ts(c, z, Tw):
+    qp = q_lin(c.qp0, c.H, z)
     
+    r_clad = np.linspace(c.Rc, c.Rg, 100)
+    T_clad = Tw + (qp / (2*c.kclad*PI)) * np.log(c.Rc / r_clad)
 
-    ## Parameter sweeps
-    def plot_χe_Tcl(params, param_label, results):
-        fig, ax1 = plt.subplots()
+    T_fe = T_clad[0] + (qp / (2*c.kgap*PI)) * np.log(c.Rg / c.Rf)
 
-        color = 'tab:red'
-        ax1.set_xlabel(param_label)
-        ax1.set_ylabel('χe at outlet (-)', color=color)
-
-        
-        ax1.scatter(params, [res[IDX_χE][-1] for res in results], color=color)
-        ax1.tick_params(axis='y', labelcolor=color)
-
-        ax2 = ax1.twinx()  # instantiate a second Axes that shares the same x-axis
-
-        color = 'tab:blue'
-        ax2.set_ylabel('Peak $T_{cl}$ (⁰C)', color=color)  # we already handled the x-label with ax1
-        ax2.scatter(params, [max(res[IDX_TCL]) - K(0) for res in results], color=color)
-        ax2.tick_params(axis='y', labelcolor=color)
-
-        fig.tight_layout()  # otherwise the right y-label is slightly clipped
-        plt.show()
-        return fig, ax1, ax2
-
-    def conf_custom(name, val):
-        conf = Config(PWR)
-        conf.__setattr__(name, val)
-        conf.recalc_secondaries()
-        return conf
+    r_fuel = np.linspace(c.Rf, 0, 100)
+    qppp = qp / (PI * (c.Rf**2))
+    T_fuel = T_fe + ((c.Rf**2 - r_fuel**2)*qppp/(4*c.kfuel))
+    return r_clad, T_clad, r_fuel, T_fuel
 
 
-    # P0_sweep = [P_MPa*1e6 for P_MPa in [14, 14.5, 15, 15.5, 16, 16.5, 17, 17.5, 18]]
-    # dT_sweep = [-50, -35, -25, -15, -5, 0, 5, 15, 25, 35, 50]
-    # dT_sweep = [-50, -35, -25, -15, -5, 0, 5]
-    # Tf0_sweep = [base_config.Tf0 + dT for dT in dT_sweep]
-    # clad_sweep = [base_config.Drod * mod for mod in [0.95, 0.96, 0.97, 0.98, 0.99, 1, 1.01, 1.02, 1.03, 1.04, 1.05]]
+def calc_PWR_DNBR(P, conf, χe, z, n):
+    hf = satPropP('H', P[0], 0)
+    hin = propPT('H', P[0], conf.Tf0)
+    # print(f"h types: {[type(h) for h in [hf, hin]]}")
+    # dbprint(f"hf: {hf}, hin: {hin}")
+    # chf_uniform = calc_CHF_unform(P, conf.G, hf, hin, conf.Pheat/PI, χe)
 
-    # G_sweep = [base_config.G * mod for mod in [0.9, 0.91, 0.93, 0.95, 1, 1.1, 1.2, 1.3, 1.5, 2]]
+    H_ext = conf.H * 0.05
+    qpp_ext = q_lin(conf.qp0, conf.H + H_ext, z+0.5*H_ext)/conf.Pheat
+    chf = np.array([
+        calc_CHF_W3(P[i], conf.G, hf, hin, conf.Pheat/PI, χe[i], 
+                    qpp_ext, 
+                    z, i) for i in range(n)
+    ])
+    DNBR = chf / qpp_ext
+    return DNBR
 
-    # H_sweep = [base_config.H*mod for mod in [0.4, 0.6, 0.7, 0.8, 0.9, 0.95, 1, 1.05, 1.0]]
-    # Pitch_sweep = [base_config.Pitch*mod for mod in [0.98, 1, 1.05, 1.1, 1.2, 1.3, 1.4, 1.5]]#, 1.6, 1.7, 1.8, 2.0, 2.2, 2.4, 3.0]]
-    
-    # P0_results = [solve_distributions(conf_custom('P0', P0), n) for P0 in P0_sweep]
-    # plot_χe_Tcl([P0/1e6 for P0 in P0_sweep], 'Inlet P (MPa)', P0_results)
+'''
+Returns in W / m²
+12.71, a and b
+'''
+def calc_CHF_biasi(D, G, P, χ):
+    P_MPa = P / 1e6
+    P_bar = 10*P_MPa
+    n = 0.4 if D >= 0.01 else 0.6
 
-    # Tf0_results = [solve_distributions(conf_custom('Tf0', Tf0), n) for Tf0 in Tf0_sweep]
-    # plot_χe_Tcl([Tf0-K(0) for Tf0 in Tf0_sweep], 'Inlet Tf (⁰C)', Tf0_results)
+    F = lambda pbar: 0.7249 + 0.099*pbar*np.exp(-0.032*pbar)
+    H = lambda pbar: -1.159 + 0.149*pbar*np.exp(-0.019*pbar) + 9*pbar/(10+pbar**2)
+    qpp_a = 2.764e7 * ((100*D)**-n) * (G**-(1/6)) * (1.468*F(P_bar)*(G**(-1/6))-χ)
+    qpp_b = 15.048e7* ((100*D)**-n) * (G**-0.6) * H(P_bar)*(1-χ)
 
-    # Drod_results = [solve_distributions(conf_custom('Drod', Drod), n) for Drod in clad_sweep]
-    # plot_χe_Tcl([(Drod - base_config.Dgap) * 100 / 2 for Drod in clad_sweep], 'Clad thickness (cm)', Drod_results)
+    return np.maximum(qpp_a, qpp_b)
 
-    # G_results = [solve_distributions(conf_custom('G', G), n) for G in G_sweep]
-    # plot_χe_Tcl(G_sweep, 'G (kg/m²s)', G_results)
+def calc_BWR_DNBR(conf, P, χ, z):
+    D = 4* conf.Af / conf.Pwet
+    chf = calc_CHF_biasi(D, conf.G, P, χ)
+    H_ext = conf.H * 0.05
+    qpp_ext = q_lin(conf.qp0, conf.H + H_ext, z+0.5*H_ext) / conf.Pheat
 
-    # H_results = [solve_distributions(conf_custom('H', H), n) for H in H_sweep]
-    # plot_χe_Tcl(H_sweep, 'H (m)', H_results)
+    return chf / qpp_ext
 
-    # Pitch_results = [solve_distributions(conf_custom('Pitch', Pitch), n) for Pitch in Pitch_sweep]
-    # plot_χe_Tcl([Pitch*100 for Pitch in Pitch_sweep], 'Pitch (cm)', Pitch_results)
+'''
+Assumes all rods are fuel, such that Dh=De = D
+G = mass flux in kg/m²s
+P = local pressure in Pa
+D = hydraulic diameter in m
+'''
+def calc_χc_CISE4(L_cr, P, G, D):
+    Gstar = 3375*((1-P/P_CRIT_WATER)**3)
+    a = 1/(1 + 1.481e-4*((1-P/P_CRIT_WATER)**-3)*G) if G < Gstar else (1-P/P_CRIT_WATER)/((G/1000)**(1/3))
+    b = 0.199 * ((P_CRIT_WATER/P - 1)**0.4) * G * (D**1.4)
 
+    χc = a * L_cr / (L_cr + b)
+    return χc
+'''
 
-
-
-
-
-    # plt.plot(Tf-K(0), z*100, label="Fluid T from χe")
-    # plt.plot(Tw-K(0), z*100, label="Outer wall T")
-    # plt.plot(Tgap-K(0), z*100, label="Inside clad T")
-    # plt.plot(Tfuel-K(0), z*100, label="Outside fuel T")
-    # plt.plot(Tcl-K(0), z*100, label="Fuel Centerline T")
-
-    # plt.plot(Tsat-K(0), z*100, linestyle='--', label="T$_{sat}$")
-    # plt.xlabel("T (⁰C)")
-    # plt.ylabel("z (cm)")
-    # plt.legend()
-    # plt.show()
-
-    # print(f"χe: {χe}")
-    # plt.plot(χe, z*100, label="Equilibrium quality χe")
-    # plt.xlabel("χe")
-    # plt.ylabel("z (cm)")
-    # plt.legend()
-    # plt.show()
-
-
-    # plt.plot(P, z*100, label="Pressure")
-    # plt.xlabel("P (Pa)")
-    # plt.ylabel("z (cm)")
-    # plt.legend()
-    # plt.show()
-
-    dbprint(f"critical heat flux: {qpp_max} W/m²")
-    dbprint(f"vs {BWR_qpp_max} W/m² if P is halved")
-    plt.plot(qpp, z*100 )
-    plt.xlabel("DNBR (-)")
-    plt.ylabel("z (cm)")
-    plt.show()
-
-    # plt.plot(hf, z*100, label="h (W/m²K)")
-    # plt.xlabel("h (W/m²K)")
-    # plt.ylabel("z (cm)")
-    # plt.legend()
-    # plt.show()
-    
+'''
+def calc_BWR_CPR(c, n):
     pass
-elif option == BWR:
-    base_config = Config(BWR)
 
-    n = 500
-    dz = base_config.H / n
-
-    ## Main solve
-    #0, 1,  2,    3,     4,   5,    6,  7, 8
-    z, Tf, Tw, Tgap, Tfuel, Tcl, Tsat, χe, P = solve_distributions(base_config, n)
-    IDX_TCL = 5
-    IDX_χE = 7
-
-
-    plt.plot(Tf-K(0), z*100, label="Fluid T from χe")
-    # plt.plot(Tfd-K(0), z*100, linestyle='--', label="Fuid T (alternate calculation)")
-    plt.plot(Tw-K(0), z*100, label="Outer wall T")
-    plt.plot(Tgap-K(0), z*100, label="Inside clad T")
-    plt.plot(Tfuel-K(0), z*100, label="Outside fuel T")
-    plt.plot(Tcl-K(0), z*100, label="Fuel Centerline T")
-
-    plt.plot(Tsat-K(0), z*100, linestyle='--', label="T$_{sat}$")
-    plt.xlabel("T (⁰C)")
-    plt.ylabel("z (cm)")
-    plt.legend()
-    plt.show()
-
-    print(f"χe: {χe}")
-    plt.plot(χe, z*100, label="Equilibrium quality χe")
-    plt.xlabel("χe")
-    plt.ylabel("z (cm)")
-    plt.legend()
-    plt.show()
-
-
-    plt.plot(P, z*100, label="Pressure")
-    plt.xlabel("P (Pa)")
-    plt.ylabel("z (cm)")
-    plt.legend()
-    plt.show()
-    pass
-else:
-    raise ValueError(f"'{option}' is not a valid case option (1 for PWR, 2 for BWR)")

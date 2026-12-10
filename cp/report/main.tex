@@ -335,32 +335,70 @@ We then solve inwards to the fuel centerline temperature $T_{cl}$ using Eqs.~\re
 Finally, we repeat all the above calculations over parameter sweeps each of pitch $L$, height $H$, clad thickness, and the inlet mass flux $G$, pressure $P_0$, and temperature $T_{f0}$.
 \section{Experimental Results}\label{sec:results}
 \subsection{PWR}
-We find temperature distributions across the \gls{pwr}, and present in \figref{fig:PWR_T}:
+We find temperature distributions across the \gls{pwr} channel, and present in \figref{fig:PWR_T}, and at select locations of interest in :
 \begin{figure}
     \centering
-    \defsubplot{T_PWR}{All temperature distributions across the base \gls{pwr} configuration.}
-    \defsubplot{T_PWR_zoom}{The bulk temperature $T_f$ and wall temperature $T_w$ distributions of the base PWR configuration.}
+    \defsubplot{pwr_Tdists}{All temperature distributions across the base \gls{pwr} configuration.}
+    \defsubplot{pwr_Tdists_zoom}{The bulk temperature $T_f$ and wall temperature $T_w$ distributions of the base PWR configuration.}
     \caption{Temperature distributions across $z$ for the base \gls{pwr} configuration}
     \label{fig:PWR_T}
 \end{figure}
-
-We also present equilibrium quality $\chie(z)$ and pressure $P(z)$ profiles in Figs.~\ref{Xe_PWR} and \ref{P_PWR}, respectively.\\
-\defplot{Xe_PWR}{The equilibrium quality $\chie(z)$ across the base \gls{pwr} model.}
-\defplot{P_PWR}{The local pressure $P(z)$ across the base \gls{pwr} model.}
-
-The results of several parameter sweeps may be seen in \figref{fig:sweeps}
-\newcommand{\sweepplot}[2]{\defsubplot{sweep_#1}{#2}}
 \begin{figure}
     \centering
-    \sweepplot{clad}{Across cladding thickness.}
-    \sweepplot{Pitch}{Across pitch.}
-    \sweepplot{H}{Across height.}
-    \sweepplot{G}{Across inlet mass flux.}
-    \sweepplot{P}{Across inlet pressure.}
-    \sweepplot{Tf}{Across inlet temperature.}
+    \defsubplot{pwr_rad_H4}{At $z=H/4$.}
+    \defsubplot{pwr_rad_H2}{At $z=H/2$.}
+    \defsubplot{pwr_rad_zmax}{At $z=z_{max(T_{cl})}$.}
+    \defsubplot{pwr_rad_all}{At all three locations overlaid.}
+    \caption{Radial temperature distributions in fuel and cladding at select $z$ locations across the \gls{pwr}. Note that since centerline temperature is maximized near $H/2$, the two temperatures are near identical.}
+    \label{fig:PWR_rad}
+\end{figure}
+
+We also present equilibrium quality $\chie(z)$ and pressure $P(z)$ profiles in Figs.~\ref{pwr_Xe} and \ref{pwr_P}, respectively.\\
+\defplot{pwr_Xe}{The equilibrium quality $\chie(z)$ across the base \gls{pwr} model.}
+\defplot{pwr_P}{The local pressure $P(z)$ across the base \gls{pwr} model.}
+
+The results of several parameter sweeps may be seen in \figref{fig:sweeps}
+\newcommand{\sweepplot}[3]{\defsubplot{#3_sweep_#1}{#2}}
+\newcommand{\pwrsweep}[2]{\sweepplot{#1}{#2}{pwr}}
+\begin{figure}
+    \centering
+    % \pwrsweep{clad}{Across cladding thickness.}
+    % \pwrsweep{Pitch}{Across pitch.}
+    % \pwrsweep{H}{Across height.}
+    \pwrsweep{G}{Across inlet mass flux.}
+    \pwrsweep{P0}{Across inlet pressure.}
+    \pwrsweep{Tf0}{Across inlet temperature.}
+    \pwrsweep{qp0}{Across maximum $q'$.}
     \caption{Equilibrium quality $\chie$ at outlet, and maximum centerline temperature $\mathrm{max}(T_{cl})$ as solved for using configurations swept over several geometric parameters and inlet conditions.}
     \label{fig:sweeps}
 \end{figure}
+
+\subsection{BWR}
+As for the \gls{pwr}, we find temperature distributions across the \gls{bwr} channel, and present in Figs.~\ref{fig:BWR_T} and \ref{fig:BWR_Z}.
+
+\begin{figure}
+    \centering
+    \defsubplot{bwr_Tdists}{All temperature distributions across the base \gls{bwr} configuration.}
+    \defsubplot{bwr_Tdists_zoom}{The bulk temperature $T_f$ and wall temperature $T_w$ distributions of the base \gls{bwr} configuration.}
+    \caption{Temperature distributions across $z$ for the base \gls{bwr} configuration}
+    \label{fig:BWR_T}
+\end{figure}
+\begin{figure}
+    \centering
+    \defsubplot{bwr_rad_H4}{At $z=H/4$.}
+    \defsubplot{bwr_rad_H2}{At $z=H/2$.}
+    \defsubplot{bwr_rad_zmax}{At $z=z_{max(T_{cl})}$.}
+    \defsubplot{bwr_rad_all}{At all three locations overlaid.}
+    \caption{Radial temperature distributions in fuel and cladding at select $z$ locations across the \gls{bwr}. Note that since centerline temperature is maximized near $H/2$, the two temperatures are near identical.}
+    \label{fig:BWR_rad}
+\end{figure}
+
+As with the \gls{pwr}, we also find local pressure and quality profiles across the \gls{bwr} in Figs.~\ref{bwr_Xe} and \ref{bwr_P}.
+For the \gls{bwr}, as water reaches saturation, quality is presented in terms of equilibrium, actual, and critical qualities.
+
+\defplot{bwr_Xe}{The equilibrium quality $\chie(z)$, quality $\chi(z)$, and critical quality $\chi_c(z)$ across the base \gls{bwr} model.}
+\defplot{bwr_P}{The local pressure $P(z)$ across the base \gls{bwr} model.}
+
 \FloatBarrier\section{Discussion}\label{sec:disc}
 The $T_f$ presented in \figref{fig:PWR_T} meet expectation, resembling closely an integral of the sinusoidal $q'(t)$ distribution of the problem\cite{npre_npre_2026}.
 Likewise, the $T_w$ start and end matching $T_f$, where $q'=0$, and increase away from $T_f$ towards the center of maximum heat generation, except for towards the top, where $T_w>T_{sat}$, and wall temperature becomes effectively locked near the local $T_sat$ by nucleate boiling occurring at the surface, as predicted using Eq.~\ref{eq:LW-flux}.

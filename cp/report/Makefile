@@ -41,6 +41,6 @@ zip:
 	zip $(manuscript).zip *.tex *.eps *.bib
 
 scrubpy:
-	python scrubPython.py ../ostrong2_NPRE449_cp.py ./cp_export.py
+	python scrubPython.py ./ostrong2_NPRE449_cp.py ./cp_export.py
 
 .PHONY: all clean
